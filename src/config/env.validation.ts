@@ -2,12 +2,13 @@ const REQUIRED_ENV_KEYS = [
   'EPIC_FHIR_BASE_URL',
   'EPIC_AUTHORIZE_URL',
   'EPIC_TOKEN_URL',
+  'EPIC_SMART_CLIENT_ID',
+  'EPIC_SMART_CLIENT_SECRET',
   'EPIC_SMART_REDIRECT_URI',
+  'EPIC_BACKEND_CLIENT_ID',
+  'EPIC_BACKEND_KEY_ID',
   'EPIC_BACKEND_PRIVATE_KEY_PATH',
 ] as const;
-
-// EPIC_SMART_CLIENT_ID and EPIC_BACKEND_CLIENT_ID are intentionally not
-// required yet: the apps are not registered with Epic.
 
 export function validateEnv(
   config: Record<string, unknown>,
