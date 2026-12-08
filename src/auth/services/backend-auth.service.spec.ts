@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { BadGatewayException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { generateKeyPairSync, KeyObject, verify } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -6,12 +7,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackendAuthService } from './backend-auth.service';
 import { EpicConfig } from '../../config/epic.config';
+import { EpicTokenResponse } from '../interfaces/epic-token-response.interface';
 
 function decodePart(part: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) as Record<
     string,
     unknown
   >;
+}
+
+function jsonResponse(body: unknown, status: number): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
 }
 
 describe('BackendAuthService', () => {
@@ -118,6 +127,118 @@ describe('BackendAuthService', () => {
       const first = decodePart(service.createClientAssertion().split('.')[1]);
       const second = decodePart(service.createClientAssertion().split('.')[1]);
       expect(first.jti).not.toBe(second.jti);
+    });
+  });
+
+  describe('requestToken', () => {
+    const tokenResponse: EpicTokenResponse = {
+      access_token: 'test-access-token',
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: 'system/Patient.read',
+    };
+
+    let fetchSpy: jest.SpiedFunction<typeof fetch>;
+    let loggerErrorSpy: jest.SpiedFunction<Logger['error']>;
+
+    beforeEach(() => {
+      fetchSpy = jest.spyOn(global, 'fetch');
+      // Silence expected error logs and let tests inspect them.
+      loggerErrorSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      fetchSpy.mockRestore();
+      loggerErrorSpy.mockRestore();
+    });
+
+    it('sends a form-encoded POST to tokenUrl with the 3 fields', async () => {
+      fetchSpy.mockResolvedValue(jsonResponse(tokenResponse, 200));
+
+      await service.requestToken();
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0];
+      expect(url).toBe('https://epic.test/oauth2/token');
+      expect(init?.method).toBe('POST');
+      expect(init?.headers).toEqual({
+        'Content-Type': 'application/x-www-form-urlencoded',
+      });
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+
+      const body = init?.body as URLSearchParams;
+      expect(body).toBeInstanceOf(URLSearchParams);
+      expect(body.get('grant_type')).toBe('client_credentials');
+      expect(body.get('client_assertion_type')).toBe(
+        'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+      );
+      expect(body.get('client_assertion')?.split('.')).toHaveLength(3);
+    });
+
+    it('returns the parsed token response on 200', async () => {
+      fetchSpy.mockResolvedValue(jsonResponse(tokenResponse, 200));
+
+      await expect(service.requestToken()).resolves.toEqual(tokenResponse);
+    });
+
+    it('throws BadGatewayException on 401 and does not log the JWT', async () => {
+      fetchSpy.mockResolvedValue(
+        jsonResponse(
+          { error: 'invalid_client', error_description: 'bad assertion' },
+          401,
+        ),
+      );
+
+      await expect(service.requestToken()).rejects.toBeInstanceOf(
+        BadGatewayException,
+      );
+
+      expect(loggerErrorSpy).toHaveBeenCalledTimes(1);
+      const logged = String(loggerErrorSpy.mock.calls[0][0]);
+      expect(logged).toContain('status=401');
+      expect(logged).toContain('invalid_client');
+      expect(logged).toContain('bad assertion');
+
+      const body = fetchSpy.mock.calls[0][1]?.body as URLSearchParams;
+      const assertion = body.get('client_assertion') as string;
+      expect(logged).not.toContain(assertion);
+    });
+
+    it('throws BadGatewayException when fetch rejects', async () => {
+      fetchSpy.mockRejectedValue(new Error('network down'));
+
+      await expect(service.requestToken()).rejects.toBeInstanceOf(
+        BadGatewayException,
+      );
+      expect(String(loggerErrorSpy.mock.calls[0][0])).toContain(
+        'network down',
+      );
+    });
+  });
+
+  describe('getAccessToken', () => {
+    it('returns the access_token from requestToken', async () => {
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        jsonResponse(
+          {
+            access_token: 'test-access-token',
+            token_type: 'Bearer',
+            expires_in: 3600,
+            scope: 'system/Patient.read',
+          },
+          200,
+        ),
+      );
+
+      try {
+        await expect(service.getAccessToken()).resolves.toBe(
+          'test-access-token',
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
     });
   });
 });
